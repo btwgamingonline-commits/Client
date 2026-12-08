@@ -3,18 +3,18 @@ name: BTW Windows x64 client
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/build-win64.yml', 'ci/delivery-recipient.pem']
+    paths: ['.github/workflows/build-win64.yml', 'ci/source-lock.json', 'ci/delivery-recipient.pem']
 
 permissions:
   contents: read
 
 concurrency:
   group: btw-client-win64
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   win64:
-    if: github.event.head_commit.message == 'Build the BTW Win64 client'
+    if: github.event.head_commit.message == 'Build the BTW Win64 client from private sources'
     runs-on: windows-2022
     timeout-minutes: 105
     defaults:
@@ -43,24 +43,15 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x64
-      - name: Create the runner transfer key
-        id: keys
-        run: |
-          python -m pip install cryptography==50.0.2
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python "$env:CLIENT_CI/ci/transfer.py" keygen "$env:CLIENT_WORK/runner-private.pem" "$env:CLIENT_WORK/runner-public.pem"
-      - name: Publish the runner public key
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: btw-runner-public-key
-          path: ${{ runner.temp }}/client-release/runner-public.pem
-          retention-days: 1
-          if-no-files-found: error
+      - name: Prepare result encryption
+        id: encryption
+        run: python -m pip install cryptography==50.0.2
+      - name: Check out the pinned private build inputs
+        env:
+          BTW_SOURCE_READ: ${{ secrets.BTW_SOURCE_READ }}
+        run: python "$env:CLIENT_CI/ci/fetch_sources.py" "$env:CLIENT_CI/ci/source-lock.json" $env:CLIENT_WORK
       - name: Prepare the SDK and the TES3MP transport library
         run: python "$env:CLIENT_CI/ci/build_windows.py" dependencies $env:CLIENT_WORK
-      - name: Receive the encrypted source archive
-        run: |
-          python "$env:CLIENT_CI/ci/transfer.py" receive $env:CLIENT_CI $env:CLIENT_WORK $env:GITHUB_RUN_ID $env:GITHUB_RUN_ATTEMPT "$env:CLIENT_CONTEXT/input"
       - name: Build and verify BTWCore
         run: python "$env:CLIENT_CI/ci/build_windows.py" core $env:CLIENT_WORK
       - name: Configure OpenMW and Brutal Morrowind
@@ -75,7 +66,7 @@ jobs:
         run: python "$env:CLIENT_CI/ci/build_windows.py" stage $env:CLIENT_WORK
       - name: Encrypt the build result
         id: export
-        if: always() && steps.keys.outcome == 'success'
+        if: always() && steps.encryption.outcome == 'success'
         run: |
           python "$env:CLIENT_CI/ci/build_windows.py" package $env:CLIENT_WORK --recipient "$env:CLIENT_CI/ci/delivery-recipient.pem" --context "$env:CLIENT_CONTEXT/output"
       - name: Transfer the encrypted result
@@ -88,22 +79,3 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  remove-input:
-    if: always() && github.event.head_commit.message == 'Build the BTW Win64 client'
-    needs: win64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Remove this run's encrypted input ref
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          branch="client-input-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          if encoded=$(gh api "repos/$GITHUB_REPOSITORY/contents/transfer/manifest.json?ref=$branch" --jq .content 2>/dev/null); then
-            printf '%s' "$encoded" | base64 --decode |
-              jq -e --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" '.run == $run and .attempt == $attempt' >/dev/null
-            gh api "repos/$GITHUB_REPOSITORY/git/refs/heads/$branch" -X DELETE --silent
-          fi
