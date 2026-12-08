@@ -2,11 +2,46 @@
 
 import argparse
 import base64
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
+from urllib.error import URLError
+from urllib.parse import quote
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, url):
+        raise URLError("Unexpected redirect from the GitHub contents API")
+
+
+def install_sdk_header(project, credentials):
+    lock = json.loads((project / "ci/win64-sdk-lock.json").read_text(encoding="utf-8"))
+    repository, revision, path = (lock[key] for key in ("repository", "revision", "path"))
+    relative = PurePosixPath(path)
+    if (not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repository)
+            or not re.fullmatch(r"[a-f0-9]{40}", revision)
+            or relative.is_absolute() or ".." in relative.parts or relative.name != "key_fragments.hpp"
+            or not 1 <= lock["size"] < 1024 * 1024):
+        raise ValueError("Invalid source lock for the container SDK")
+    request = Request(f"https://api.github.com/repos/{repository}/contents/{quote(path, safe='/')}?ref={revision}",
+        headers={"Authorization": f"Bearer {credentials}", "Accept": "application/vnd.github+json",
+            "User-Agent": "BTW-Win64-Client"})
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=60) as response:
+            metadata = json.loads(response.read(2 * 1024 * 1024))
+    except URLError:
+        raise RuntimeError("The Actions secret cannot read the pinned Android SDK revision") from None
+    data = base64.b64decode("".join(metadata["content"].split()), validate=True)
+    digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+    if metadata["sha"] != lock["sha"] or digest != lock["sha"] or len(data) != lock["size"]:
+        raise ValueError("The private SDK header does not match the pinned revision")
+    target = project / "engine/openmw052/container-sdk/src/key_fragments.hpp"
+    with target.open("xb") as stream:
+        stream.write(data)
 
 
 def fetch(lock, work):
@@ -53,6 +88,7 @@ def fetch(lock, work):
     locked_revision = (project / "SOURCE-REVISION.txt").read_text(encoding="utf-8-sig").strip()
     if locked_revision != revision:
         raise ValueError("The client source revision did not match the build lock")
+    install_sdk_header(project, credentials)
     print("Pinned private client sources verified.")
 
 
