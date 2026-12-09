@@ -73,7 +73,7 @@ jobs:
         if: always() && steps.export.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: btw-win64-result
+          name: btw-win64-result-${{ github.run_attempt }}
           path: ${{ runner.temp }}/client-release/result.enc
           compression-level: 0
           retention-days: 1
