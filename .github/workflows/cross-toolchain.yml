@@ -39,6 +39,7 @@ jobs:
         with:
           arch: x64
       - name: Prepare and encrypt the build inputs
+        if: matrix.platform == 'linux' || github.event.head_commit.message != 'Retry Linux cross-build tools'
         run: |
           python -m pip install cryptography==50.0.2
           python ci/cross_dependencies.py "${{ matrix.platform }}" cross-work

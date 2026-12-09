@@ -130,12 +130,22 @@ class Bundle:
         zig = json.loads(index.read_text(encoding="utf-8"))["0.13.0"]["x86_64-linux"]
         fetch(zig["tarball"], self.work / "zig.tar.xz", zig["shasum"])
         run("apt-get", "download", "7zip", cwd=self.work)
-        run("dpkg-deb", "-x", next(self.work.glob("7zip_*.deb")), self.work / "7zip")
+        apt_unpack = self.work / "7zip"
+        run("dpkg-deb", "-x", next(self.work.glob("7zip_*.deb")), apt_unpack)
+        p7zip = None
+        for candidate in sorted(apt_unpack.rglob("7z*")):
+            if candidate.name in ("7z", "7zz") and candidate.is_file():
+                with candidate.open("rb") as stream:
+                    if stream.read(4) == b"\x7fELF":
+                        p7zip = candidate
+                        break
+        if p7zip is None:
+            raise FileNotFoundError("The installed 7zip package has no standalone extractor")
         run(sys.executable, "-m", "pip", "download", "--no-deps", "--only-binary=:all:",
             "-d", self.work, "pefile==2024.8.26")
         wheel = next(self.work.glob("pefile-*.whl"))
         tool_files = [(self.work / name, name) for name in ("llvm.tar.xz", "wine.tar.xz", "zig.tar.xz")]
-        tool_files.extend([(self.work / "7zip/usr/bin/7zz", "7zz"), (wheel, wheel.name)])
+        tool_files.extend([(p7zip, "7zz"), (wheel, wheel.name)])
         self.export("linux-tools", tool_files, ZIP_STORED)
 
         for name, (url, digest) in FETCH_CONTENT.items():
