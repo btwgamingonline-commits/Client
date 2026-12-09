@@ -44,7 +44,7 @@ class Build:
         return subprocess.run([os.fspath(arg) for arg in args], cwd=self.work,
             capture_output=True, check=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
 
-    def dependencies(self):
+    def dependencies(self, keep_archive=False):
         manifest = self.work / "openmw-sdk-manifest.txt"
         url = ("https://gitlab.com/OpenMW/openmw-deps/-/raw/main/windows/"
             f"vcpkg-x64-windows-2022-{VCPKG_TAG}-manifest.txt")
@@ -59,7 +59,8 @@ class Build:
             if hashlib.file_digest(stream, "sha512").hexdigest() != checksum.lower():
                 raise ValueError("Win64 SDK checksum mismatch")
         self.run("7z", "x", "-y", f"-o{self.sdk}", archive)
-        archive.unlink()
+        if not keep_archive:
+            archive.unlink()
 
         self.crabnet.mkdir()
         self.run("git", "init", "-q", self.crabnet)
@@ -74,6 +75,7 @@ class Build:
             "-DCRABNET_ENABLE_SAMPLES=OFF", f"-DCMAKE_INSTALL_PREFIX={self.crab_install}")
         self.run("cmake", "--build", crab_build, "--parallel", "4")
         self.run("cmake", "--install", crab_build)
+        return archive if keep_archive else None
 
     def core(self):
         client = self.project / "client"
